@@ -1,50 +1,44 @@
-# React + TypeScript + Vite
+# Loonarr Studio
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+**Loonarr Studio** is a streaming and recording app with modern style elements. It intends to provides a seamless experience for streaming, recording, and managing content in a single platform that will be resource optimised. Built with React, TypeScript, and Electron, it aims to provide both functionality and an engaging user experience.
+This is a personal hobby project i started because i wanted to learn codes, use AI and also needed a better screencapture software without artifacts and pixeltearing. 
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+- **Streaming and Recording:** Manage your streaming and recording settings in one place.
+- **Built with React & Electron:** Modern, fast, and scalable tech stack.
+- **User-Friendly Interface:** Designed with simplicity in mind for content creators of all levels.
 
-## Expanding the ESLint configuration
+## Installation
 
-If you are developing a production application, we recommend updating the configuration to enable type aware lint rules:
+### Prerequisites
 
-- Configure the top-level `parserOptions` property like this:
+Make sure you have the following installed:
 
-```js
-export default tseslint.config({
-  languageOptions: {
-    // other options...
-    parserOptions: {
-      project: ['./tsconfig.node.json', './tsconfig.app.json'],
-      tsconfigRootDir: import.meta.dirname,
-    },
-  },
-})
+- [Node.js](https://nodejs.org/) (version 14 or above)
+- [npm](https://www.npmjs.com/) or [yarn](https://yarnpkg.com/)
+
+### Clone the Repository
+
+```bash
+git clone https://github.com/yourusername/loonarr-studio.git
+cd loonarr-studio
 ```
+Install Dependencies
+```
+npm install
+# or
+yarn install
+```
+Run app
+```
+npm run dev
+```
+access the app @ localhost:port (5173 default)
 
-- Replace `tseslint.configs.recommended` to `tseslint.configs.recommendedTypeChecked` or `tseslint.configs.strictTypeChecked`
-- Optionally add `...tseslint.configs.stylisticTypeChecked`
-- Install [eslint-plugin-react](https://github.com/jsx-eslint/eslint-plugin-react) and update the config:
+License
+© 2024 Loonarr Studio. All rights reserved.
 
-```js
-// eslint.config.js
-import react from 'eslint-plugin-react'
-
-export default tseslint.config({
-  // Set the react version
-  settings: { react: { version: '18.3' } },
-  plugins: {
-    // Add the react plugin
-    react,
-  },
-  rules: {
-    // other rules...
-    // Enable its recommended rules
-    ...react.configs.recommended.rules,
-    ...react.configs['jsx-runtime'].rules,
-  },
-})
+```
+Let me know if you want any tweaks!
 ```

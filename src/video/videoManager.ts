@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { logger } from '../utils/logger';
 
+export type VideoSourceType = 'window' | 'screen';
+
 export type VideoSource = {
   id: string;
   name: string;
-  type: 'screen' | 'window';
+  type: VideoSourceType;
   deviceId?: string;
   enabled: boolean;
   stream?: MediaStream;
@@ -31,9 +33,9 @@ export const useVideoManager = () => {
   };
 
   // Add video source
-  const addVideoSource = async (type: VideoSource['type']) => {
+  const addVideoSource = async (type: VideoSourceType) => {
     try {
-      let stream: MediaStream | undefined;
+      let stream: MediaStream;
       let name = 'Video Source';
 
       switch (type) {
@@ -45,17 +47,26 @@ export const useVideoManager = () => {
                 width: { ideal: 1920 },
                 height: { ideal: 1080 },
                 frameRate: { ideal: 60 }
-              },
-              audio: false
+              }
             });
 
             const settings = stream.getVideoTracks()[0].getSettings();
             name = settings.displaySurface === 'window' ? 'Window Capture' : 'Application Capture';
             
-            logger.info('video', 'Window capture settings:', settings);
+            logger.info('video', 'Window capture created:', {
+              settings,
+              displaySurface: settings.displaySurface,
+              trackId: stream.getVideoTracks()[0].id
+            });
+
+            stream.getVideoTracks()[0].onended = () => {
+              logger.info('video', 'Window capture ended');
+              setVideoSources(prev => prev.filter(s => s.stream !== stream));
+            };
+
           } catch (err) {
-            logger.error('video', 'Error accessing window capture:', err);
-            throw new Error('Could not access window capture');
+            logger.error('video', 'Failed to start window capture:', err);
+            throw new Error('Could not start window capture');
           }
           break;
 
@@ -67,30 +78,34 @@ export const useVideoManager = () => {
                 width: { ideal: 1920 },
                 height: { ideal: 1080 },
                 frameRate: { ideal: 60 }
-              },
-              audio: false
+              }
             });
+
             name = 'Screen Capture';
+            
+            logger.info('video', 'Screen capture created:', {
+              settings: stream.getVideoTracks()[0].getSettings(),
+              trackId: stream.getVideoTracks()[0].id
+            });
+
+            stream.getVideoTracks()[0].onended = () => {
+              logger.info('video', 'Screen capture ended');
+              setVideoSources(prev => prev.filter(s => s.stream !== stream));
+            };
+
           } catch (err) {
-            logger.error('video', 'Error accessing screen:', err);
-            throw new Error('Could not access screen');
+            logger.error('video', 'Failed to start screen capture:', err);
+            throw new Error('Could not start screen capture');
           }
           break;
+
+        default:
+          throw new Error(`Unsupported video source type: ${type}`);
       }
 
-      if (!stream) {
-        throw new Error('Failed to create video stream');
+      if (!stream || !stream.getVideoTracks().length) {
+        throw new Error('No video track in created stream');
       }
-
-      stream.getVideoTracks().forEach(track => {
-        track.onended = () => {
-          logger.info('video', 'Video track ended:', { type, name });
-          const sourceToRemove = videoSources.find(s => s.stream === stream);
-          if (sourceToRemove) {
-            removeVideoSource(sourceToRemove.id);
-          }
-        };
-      });
 
       const newSource: VideoSource = {
         id: `${type}-${Date.now()}`,
@@ -103,15 +118,19 @@ export const useVideoManager = () => {
 
       setVideoSources(prev => [...prev, newSource]);
       setActiveSource(newSource);
-      logger.info('video', 'Added video source', { 
-        type, 
-        name,
-        settings: newSource.settings 
-      });
       
+      logger.info('video', 'Added video source:', { 
+        id: newSource.id,
+        type: newSource.type,
+        name: newSource.name,
+        trackId: stream.getVideoTracks()[0].id,
+        settings: newSource.settings
+      });
+
       return newSource;
+
     } catch (err) {
-      logger.error('video', 'Error adding video source:', err);
+      logger.error('video', 'Failed to add video source:', err);
       throw err;
     }
   };

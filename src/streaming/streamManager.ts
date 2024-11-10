@@ -104,120 +104,150 @@ export const useStreamManager = (previewStream: MediaStream | null, twitchToken?
     }
   };
 
+  // Add retry logic for RTMP connection
+  const connectWithRetry = async (maxRetries = 3, retryDelay = 2000) => {
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        await startStreaming();
+        logger.info('streaming', 'Successfully connected to RTMP server');
+        return true;
+      } catch (err) {
+        if (attempt === maxRetries) {
+          logger.error('streaming', 'Failed to connect after max retries:', err);
+          throw err;
+        }
+        logger.warn('streaming', `Connection attempt ${attempt} failed, retrying in ${retryDelay}ms`);
+        await new Promise(resolve => setTimeout(resolve, retryDelay));
+      }
+    }
+    return false;
+  };
+
   // Initialize streaming with FFmpeg encoding
   const startStreaming = async () => {
-    if (!previewStream) {
-      logger.error('stream', 'No preview stream available');
-      return;
-    }
-
     try {
-      // Get stream key and initialize RTMP
-      const key = streamKey || await getTwitchStreamKey();
-      await initializeRTMP(key);
-
-      let finalStream = previewStream;
-
-      // Add system audio if enabled
-      if (streamingState.includeAudio) {
-        try {
-          const audioStream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: settings.audio.echoCancellation || false,
-              noiseSuppression: settings.audio.noiseSuppression || false,
-              autoGainControl: settings.audio.autoGainControl || false
-            }
-          });
-
-          const audioTrack = audioStream.getAudioTracks()[0];
-          const videoTrack = previewStream.getVideoTracks()[0];
-          finalStream = new MediaStream([videoTrack, audioTrack]);
-          
-          logger.info('stream', 'Added system audio to stream');
-        } catch (err) {
-          logger.error('stream', 'Failed to get system audio:', err);
-        }
+      // Test connection first
+      const testConnection = await testRTMPConnection(TWITCH_INGEST_SERVERS[streamingState.selectedServer]);
+      if (!testConnection) {
+        throw new Error('Failed to connect to RTMP server');
       }
 
-      // Configure FFmpeg based on settings
-      const ffmpegConfig: FFmpegConfig = {
-        inputFormat: 'webm',
-        outputFormat: 'flv', // Twitch requires FLV
-        videoBitrate: `${settings.stream.bitrate}k`,
-        audioBitrate: `${settings.audio.quality === 'high' ? '256' : 
-                       settings.audio.quality === 'medium' ? '192' : '128'}k`,
-        frameRate: Number(settings.stream.frameRate),
-        resolution: settings.stream.resolution === '4k' ? '3840x2160' :
-                   settings.stream.resolution === '1440p' ? '2560x1440' :
-                   settings.stream.resolution === '1080p' ? '1920x1080' : '1280x720',
-        audioCodec: 'aac', // Twitch requires AAC
-        videoCodec: 'h264', // Twitch requires H.264
-        // Additional settings from stream settings
-        keyframeInterval: 2, // Twitch recommends 2 seconds
-        preset: settings.stream.quality === 'high' ? 'slow' : 
-                settings.stream.quality === 'medium' ? 'medium' : 'fast',
-        profile: 'main',
-        tune: 'zerolatency'
-      };
+      if (!previewStream) {
+        logger.error('stream', 'No preview stream available');
+        return;
+      }
 
-      logger.info('stream', 'Starting stream with settings:', {
-        resolution: settings.stream.resolution,
-        frameRate: settings.stream.frameRate,
-        bitrate: settings.stream.bitrate,
-        quality: settings.stream.quality
-      });
+      try {
+        // Get stream key and initialize RTMP
+        const key = streamKey || await getTwitchStreamKey();
+        await initializeRTMP(key);
 
-      // Start MediaRecorder to get stream data
-      const mediaRecorder = new MediaRecorder(finalStream, {
-        mimeType: 'video/webm;codecs=vp8,opus',
-        videoBitsPerSecond: Number(settings.stream.bitrate) * 1000
-      });
+        let finalStream = previewStream;
 
-      let streamBuffer: Blob[] = [];
-      
-      mediaRecorder.ondataavailable = async (event) => {
-        if (event.data.size > 0) {
-          streamBuffer.push(event.data);
-          
-          // Process and send data every second
-          if (streamBuffer.length >= 1) {
-            const chunk = new Blob(streamBuffer, { type: 'video/webm' });
-            streamBuffer = [];
-
-            try {
-              // Encode chunk with FFmpeg using settings
-              const encodedChunk = await ffmpegService.encodeStream(chunk, ffmpegConfig);
-              
-              // Send to RTMP server
-              if (rtmpConnection) {
-                await rtmpConnection.sendStreamData(await encodedChunk.arrayBuffer());
+        // Add system audio if enabled
+        if (streamingState.includeAudio) {
+          try {
+            const audioStream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                echoCancellation: settings.audio.echoCancellation || false,
+                noiseSuppression: settings.audio.noiseSuppression || false,
+                autoGainControl: settings.audio.autoGainControl || false
               }
-            } catch (err) {
-              logger.error('encoder', 'Failed to encode stream chunk:', err);
-            }
+            });
+
+            const audioTrack = audioStream.getAudioTracks()[0];
+            const videoTrack = previewStream.getVideoTracks()[0];
+            finalStream = new MediaStream([videoTrack, audioTrack]);
+            
+            logger.info('stream', 'Added system audio to stream');
+          } catch (err) {
+            logger.error('stream', 'Failed to get system audio:', err);
           }
         }
-      };
 
-      mediaRecorder.start(1000); // Capture every second
-      setCurrentStream(finalStream);
+        // Configure FFmpeg based on settings
+        const ffmpegConfig: FFmpegConfig = {
+          inputFormat: 'webm',
+          outputFormat: 'flv', // Twitch requires FLV
+          videoBitrate: `${settings.stream.bitrate}k`,
+          audioBitrate: `${settings.audio.quality === 'high' ? '256' : 
+                         settings.audio.quality === 'medium' ? '192' : '128'}k`,
+          frameRate: Number(settings.stream.frameRate),
+          resolution: settings.stream.resolution === '4k' ? '3840x2160' :
+                     settings.stream.resolution === '1440p' ? '2560x1440' :
+                     settings.stream.resolution === '1080p' ? '1920x1080' : '1280x720',
+          audioCodec: 'aac', // Twitch requires AAC
+          videoCodec: 'h264', // Twitch requires H.264
+          // Additional settings from stream settings
+          keyframeInterval: 2, // Twitch recommends 2 seconds
+          preset: settings.stream.quality === 'high' ? 'slow' : 
+                  settings.stream.quality === 'medium' ? 'medium' : 'fast',
+          profile: 'main',
+          tune: 'zerolatency'
+        };
 
-      // Start monitoring stream health
-      startStreamMonitoring();
+        logger.info('stream', 'Starting stream with settings:', {
+          resolution: settings.stream.resolution,
+          frameRate: settings.stream.frameRate,
+          bitrate: settings.stream.bitrate,
+          quality: settings.stream.quality
+        });
 
-      setStreamingState(prev => ({
-        ...prev,
-        isStreaming: true,
-        duration: 0,
-        bitrate: Number(settings.stream.bitrate)
-      }));
+        // Start MediaRecorder to get stream data
+        const mediaRecorder = new MediaRecorder(finalStream, {
+          mimeType: 'video/webm;codecs=vp8,opus',
+          videoBitsPerSecond: Number(settings.stream.bitrate) * 1000
+        });
 
-      logger.info('stream', 'Started streaming with FFmpeg encoding');
+        let streamBuffer: Blob[] = [];
+        
+        mediaRecorder.ondataavailable = async (event) => {
+          if (event.data.size > 0) {
+            streamBuffer.push(event.data);
+            
+            // Process and send data every second
+            if (streamBuffer.length >= 1) {
+              const chunk = new Blob(streamBuffer, { type: 'video/webm' });
+              streamBuffer = [];
 
+              try {
+                // Encode chunk with FFmpeg using settings
+                const encodedChunk = await ffmpegService.encodeStream(chunk, ffmpegConfig);
+                
+                // Send to RTMP server
+                if (rtmpConnection) {
+                  await rtmpConnection.sendStreamData(await encodedChunk.arrayBuffer());
+                }
+              } catch (err) {
+                logger.error('encoder', 'Failed to encode stream chunk:', err);
+              }
+            }
+          }
+        };
+
+        mediaRecorder.start(1000); // Capture every second
+        setCurrentStream(finalStream);
+
+        // Start monitoring stream health
+        startStreamMonitoring();
+
+        setStreamingState(prev => ({
+          ...prev,
+          isStreaming: true,
+          duration: 0,
+          bitrate: Number(settings.stream.bitrate)
+        }));
+
+        logger.info('stream', 'Started streaming with FFmpeg encoding');
+
+      } catch (err) {
+        logger.error('stream', 'Failed to start streaming:', err);
+        cleanup();
+        throw err;
+      }
     } catch (err) {
-      logger.error('stream', 'Failed to start streaming:', err);
-      cleanup();
-      throw err;
+      logger.error('streaming', 'Failed to start streaming:', err);
+      throw new Error('Failed to connect to streaming server. Please check your connection and try again.');
     }
   };
 

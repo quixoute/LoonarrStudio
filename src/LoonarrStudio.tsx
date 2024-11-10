@@ -1,5 +1,5 @@
 import './index.css'
-import React, { useState, useEffect, useId } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { 
   Settings as SettingsIcon,
   LogOut, 
@@ -34,7 +34,11 @@ import {
   type AudioSource,
   updateAudioMeter
 } from './audio/audioManager';
-import { useSceneManager, type SceneSource } from './scenes/sceneManager';
+import { 
+  useSceneManager, 
+  type SceneSource,
+  type Scene
+} from './scenes/sceneManager';
 import { useSecurityManager } from './security/securityManager';
 import { useRecordingManager } from './recording/recordingManager';
 import { useStreamManager } from './streaming/streamManager';
@@ -363,7 +367,7 @@ const LoonarrStudio = () => {
 
   // Add SceneSourceItem component
   const SceneSourceItem: React.FC<{
-    source: SceneSource;
+    source: SceneVideoSource;
     onRemove: () => void;
     onToggleVisibility: () => void;
     onReorder: (direction: 'up' | 'down') => void;
@@ -382,9 +386,8 @@ const LoonarrStudio = () => {
         <Eye className={`h-3 w-3 ${source.visible ? 'text-indigo-400' : 'text-indigo-900'}`} />
       </button>
       {source.type === 'video' && <Camera className="h-3 w-3 text-indigo-400" />}
-      {source.type === 'audio' && <Volume2 className="h-3 w-3 text-indigo-400" />}
-      {source.type === 'image' && <ImageIcon className="h-3 w-3 text-indigo-400" />}
       {source.type === 'window' && <LayoutTemplate className="h-3 w-3 text-indigo-400" />}
+      {source.type === 'screen' && <MonitorIcon className="h-3 w-3 text-indigo-400" />}
       <span className="text-xs text-indigo-300 flex-1">{source.name}</span>
       <button
         onClick={onRemove}
@@ -402,63 +405,120 @@ const LoonarrStudio = () => {
     onSelect: () => void;
     onRemove: () => void;
     onAddSource: () => void;
-  }> = ({ scene, isActive, onSelect, onRemove, onAddSource }) => (
-    <div className="space-y-1">
-      <div 
-        className={`group px-3 py-2 rounded-lg cursor-pointer transition-all flex items-center justify-between ${
-          isActive 
-            ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg'
-            : 'hover:bg-indigo-600/10 text-indigo-300'
-        }`}
-        onClick={onSelect}
-      >
-        <div className="flex items-center gap-2">
-          <Layers className="h-4 w-4" />
-          <span className="text-sm">{scene.name}</span>
-        </div>
-        <div className="flex items-center gap-1">
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onAddSource();
-            }}
-            className="p-1 hover:bg-indigo-600/20 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
-          >
-            <Plus className="h-3 w-3 text-indigo-400" />
-          </button>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onRemove();
-            }}
-            className="p-1 hover:bg-red-600/20 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
-          >
-            <Trash2 className="h-3 w-3 text-red-400" />
-          </button>
-        </div>
-      </div>
-      {isActive && scene.sources.length > 0 && (
-        <div className="space-y-1">
-          {scene.sources.map(source => (
-            <SceneSourceItem
-              key={source.id}
-              source={source}
-              onRemove={() => removeSourceFromScene(scene.id, source.id)}
-              onToggleVisibility={() => updateSourceSettings(scene.id, source.id, {
-                visible: !source.visible
-              })}
-              onReorder={(direction) => {
-                const newIndex = direction === 'up' 
-                  ? source.zIndex + 1 
-                  : source.zIndex - 1;
-                reorderSources(scene.id, source.id, newIndex);
+  }> = ({ scene, isActive, onSelect, onRemove, onAddSource }) => {
+    const [isEditing, setIsEditing] = useState(false);
+    const [editName, setEditName] = useState(scene.name);
+    const inputRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+      if (isEditing && inputRef.current) {
+        inputRef.current.focus();
+        inputRef.current.select();
+      }
+    }, [isEditing]);
+
+    const handleNameUpdate = () => {
+      try {
+        if (editName.trim() && editName !== scene.name) {
+          updateSceneName(scene.id, editName.trim());
+        }
+        setIsEditing(false);
+      } catch (err) {
+        logger.error('ui', 'Failed to update scene name:', err);
+      }
+    };
+
+    return (
+      <div className="space-y-1">
+        <div 
+          className={`group px-3 py-2 rounded-lg cursor-pointer transition-all flex items-center justify-between ${
+            isActive 
+              ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg'
+              : 'hover:bg-indigo-600/10 text-indigo-300'
+          }`}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!isEditing) {
+              onSelect();
+            }
+          }}
+        >
+          <div className="flex items-center gap-2 flex-1">
+            <Layers className="h-4 w-4" />
+            {isEditing ? (
+              <input
+                ref={inputRef}
+                type="text"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                onBlur={handleNameUpdate}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    handleNameUpdate();
+                  } else if (e.key === 'Escape') {
+                    setEditName(scene.name);
+                    setIsEditing(false);
+                  }
+                }}
+                className="bg-transparent border-none outline-none text-sm w-full"
+                onClick={e => e.stopPropagation()}
+              />
+            ) : (
+              <span 
+                className="text-sm"
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setIsEditing(true);
+                }}
+              >
+                {scene.name}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onAddSource();
               }}
-            />
-          ))}
+              className="p-1 hover:bg-indigo-600/20 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
+            >
+              <Plus className="h-3 w-3 text-indigo-400" />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove();
+              }}
+              className="p-1 hover:bg-red-600/20 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
+            >
+              <Trash2 className="h-3 w-3 text-red-400" />
+            </button>
+          </div>
         </div>
-      )}
-    </div>
-  );
+        {isActive && scene.sources.length > 0 && (
+          <div className="space-y-1">
+            {scene.sources.map((source: SceneSource) => (
+              <SceneSourceItem
+                key={source.id}
+                source={source}
+                onRemove={() => removeSourceFromScene(scene.id, source.id)}
+                onToggleVisibility={() => updateSourceSettings(scene.id, source.id, {
+                  visible: !source.visible
+                })}
+                onReorder={(direction) => {
+                  const newIndex = direction === 'up' 
+                    ? source.zIndex + 1 
+                    : source.zIndex - 1;
+                  reorderSources(scene.id, source.id, newIndex);
+                }}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // 6. Main render
   return (
@@ -627,9 +687,19 @@ const LoonarrStudio = () => {
                   key={scene.id}
                   scene={scene}
                   isActive={currentScene?.id === scene.id}
-                  onSelect={() => switchScene(scene.id)}
-                  onRemove={() => removeScene(scene.id)}
-                  onAddSource={() => setShowSourceModal(true)}
+                  onSelect={() => {
+                    logger.info('ui', 'Switching to scene:', { sceneId: scene.id });
+                    switchScene(scene.id);
+                  }}
+                  onRemove={() => {
+                    logger.info('ui', 'Removing scene:', { sceneId: scene.id });
+                    removeScene(scene.id);
+                  }}
+                  onAddSource={() => {
+                    logger.info('ui', 'Opening source modal for scene:', { sceneId: scene.id });
+                    switchScene(scene.id);
+                    setShowSourceModal(true);
+                  }}
                 />
               ))}
             </div>
@@ -859,12 +929,23 @@ const LoonarrStudio = () => {
               <button
                 onClick={async () => {
                   try {
+                    if (!currentScene) return;
                     await addSourceToScene(currentScene.id, {
                       type: 'video',
                       name: 'Camera Source',
                       enabled: true,
                       visible: true,
-                      opacity: 1
+                      opacity: 1,
+                      settings: {
+                        width: 1920,
+                        height: 1080,
+                        x: 0,
+                        y: 0,
+                        cropTop: 0,
+                        cropRight: 0,
+                        cropBottom: 0,
+                        cropLeft: 0
+                      }
                     });
                     setShowSourceModal(false);
                   } catch (err) {
@@ -882,13 +963,7 @@ const LoonarrStudio = () => {
               <button
                 onClick={async () => {
                   try {
-                    await addSourceToScene(currentScene.id, {
-                      type: 'window',
-                      name: 'Window/Application Capture',
-                      enabled: true,
-                      visible: true,
-                      opacity: 1
-                    });
+                    await addSourceToScene(currentScene.id, 'window');
                     setShowSourceModal(false);
                   } catch (err) {
                     logger.error('ui', 'Failed to add window capture:', err);
@@ -905,13 +980,7 @@ const LoonarrStudio = () => {
               <button
                 onClick={async () => {
                   try {
-                    await addSourceToScene(currentScene.id, {
-                      type: 'screen',
-                      name: 'Screen Capture',
-                      enabled: true,
-                      visible: true,
-                      opacity: 1
-                    });
+                    await addSourceToScene(currentScene.id, 'screen');
                     setShowSourceModal(false);
                   } catch (err) {
                     logger.error('ui', 'Failed to add screen capture:', err);

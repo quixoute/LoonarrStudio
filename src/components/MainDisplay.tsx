@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useMemo } from 'react';
 import { MonitorIcon } from 'lucide-react';
-import { type Scene, type VideoSource } from '../scenes/sceneManager';
+import { type Scene } from '../scenes/sceneManager';
 import { logger } from '../utils/logger';
 
 type MainDisplayProps = {
@@ -12,124 +12,231 @@ export const MainDisplay = ({ currentScene, isLive }: MainDisplayProps) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRefs = useRef<{ [key: string]: HTMLVideoElement }>({});
 
+  // Memoize sorted sources
+  const sortedSources = useMemo(() => {
+    if (!currentScene?.sources) return [];
+    
+    return [...currentScene.sources].sort((a, b) => a.zIndex - b.zIndex);
+  }, [currentScene?.sources]);
+
+  // Memoize active sources count
+  const activeSourcesCount = useMemo(() => {
+    if (!currentScene?.sources) return 0;
+    
+    return currentScene.sources.filter(s => s.visible && s.enabled).length;
+  }, [currentScene?.sources]);
+
+  // Handle scene changes
   useEffect(() => {
     if (!currentScene) return;
 
-    // Clean up function to stop all streams
+    logger.info('ui', 'Scene changed:', {
+      sceneId: currentScene.id,
+      sceneName: currentScene.name,
+      sourceCount: currentScene.sources.length
+    });
+
+    // Clean up previous video elements and streams
     const cleanup = () => {
-      Object.values(videoRefs.current).forEach(videoElement => {
-        if (videoElement.srcObject) {
+      Object.entries(videoRefs.current).forEach(([sourceId, videoElement]) => {
+        // Check if this source is still active in the current scene
+        const isSourceActive = currentScene.sources.some(s => s.id === sourceId);
+        
+        if (videoElement.srcObject && !isSourceActive) {
+          const stream = videoElement.srcObject as MediaStream;
+          
+          // Check if tracks are still active before stopping
+          stream.getTracks().forEach(track => {
+            if (track.readyState === 'live') {
+              track.stop();
+              logger.info('ui', 'Stopped track:', {
+                trackId: track.id,
+                trackKind: track.kind,
+                sourceId,
+                wasActive: isSourceActive
+              });
+            }
+          });
+          
           videoElement.srcObject = null;
+          delete videoRefs.current[sourceId];
+          
+          logger.info('ui', 'Cleaned up video element:', {
+            sourceId,
+            wasActive: isSourceActive
+          });
         }
       });
     };
 
-    // Set up video sources for the current scene
-    currentScene.sources
-      .filter(source => 
-        (source.type === 'video' || source.type === 'window' || source.type === 'screen') && 
-        'stream' in source && 
-        source.stream
-      )
-      .sort((a, b) => a.zIndex - b.zIndex)
-      .forEach(source => {
-        const videoElement = videoRefs.current[source.id];
-        if (videoElement && 'stream' in source && source.stream) {
-          try {
-            logger.info('display', 'Setting up video source:', {
-              sourceId: source.id,
-              sourceName: source.name,
-              sourceType: source.type
-            });
+    // Run cleanup when scene changes
+    cleanup();
 
-            // Set the stream and play
-            videoElement.srcObject = source.stream;
-            videoElement.play().catch(err => {
-              logger.error('display', 'Failed to play video:', err);
-            });
-          } catch (err) {
-            logger.error('display', 'Failed to set video source:', err);
-          }
-        }
-      });
-
+    // Run cleanup on unmount or scene change
     return cleanup;
-  }, [currentScene]);
+  }, [currentScene?.id]); // Only run when scene ID changes
 
-  if (!currentScene) {
-    return (
-      <div className="bg-[#090912] h-full rounded-xl flex items-center justify-center border border-indigo-900/30 shadow-xl relative overflow-hidden">
-        <div className="absolute inset-0 bg-gradient-to-br from-indigo-600/5 to-purple-600/5" />
-        <MonitorIcon className="h-32 w-32 text-indigo-900" />
-      </div>
-    );
-  }
+  // Handle video sources
+  useEffect(() => {
+    if (!currentScene) return;
 
+    // Set up video sources
+    currentScene.sources.forEach(source => {
+      if (!source.stream?.active) {
+        logger.info('ui', 'Source has no active stream:', {
+          sourceId: source.id,
+          sourceName: source.name,
+          hasStream: !!source.stream
+        });
+        return;
+      }
+
+      const videoElement = videoRefs.current[source.id];
+      // Set up stream directly since ref is guaranteed to exist
+      try {
+        videoElement.srcObject = source.stream;
+        videoElement.play().catch(err => {
+          switch (err.name) {
+            case 'NotAllowedError':
+              logger.error('ui', 'Play not allowed - user interaction required:', {
+                sourceId: source.id,
+                sourceName: source.name,
+                readyState: videoElement.readyState
+              });
+              break;
+
+            case 'NotSupportedError':
+              logger.error('ui', 'Video format or type not supported:', {
+                sourceId: source.id,
+                sourceName: source.name,
+                readyState: videoElement.readyState,
+                videoTracks: source.stream.getVideoTracks().length
+              });
+              break;
+
+            case 'AbortError':
+              logger.error('ui', 'Play request was interrupted:', {
+                sourceId: source.id,
+                sourceName: source.name,
+                readyState: videoElement.readyState,
+                streamActive: source.stream.active
+              });
+
+              // Retry play after a short delay
+              setTimeout(() => {
+                if (videoElement.srcObject) {
+                  videoElement.play().catch(retryErr => {
+                    logger.error('ui', 'Retry play failed:', {
+                      sourceId: source.id,
+                      error: retryErr,
+                      readyState: videoElement.readyState
+                    });
+                  });
+                }
+              }, 100);
+              break;
+
+            default:
+              logger.error('ui', 'Failed to play video:', {
+                sourceId: source.id,
+                sourceName: source.name,
+                error: err,
+                readyState: videoElement.readyState,
+                streamActive: source.stream.active,
+                trackCount: source.stream.getTracks().length
+              });
+          }
+        });
+
+        logger.info('ui', 'Set up video source:', {
+          sourceId: source.id,
+          sourceName: source.name,
+          streamActive: source.stream.active,
+          trackCount: source.stream.getTracks().length,
+          readyState: videoElement.readyState,
+          videoTracks: source.stream.getVideoTracks().map(track => ({
+            id: track.id,
+            enabled: track.enabled,
+            readyState: track.readyState
+          }))
+        });
+      } catch (err) {
+        logger.error('ui', 'Failed to set up video source:', {
+          sourceId: source.id,
+          sourceName: source.name,
+          error: err,
+          streamActive: source.stream.active
+        });
+      }
+    });
+  }, [currentScene?.sources]); // Run when sources change
+
+  // Main render
   return (
     <div 
       ref={containerRef}
-      className="bg-[#090912] h-full rounded-xl flex items-center justify-center border border-indigo-900/30 shadow-xl relative overflow-hidden"
+      className="bg-[#090912] h-full rounded-xl flex items-center justify-center border border-indigo-900/30 shadow-xl relative"
     >
-      <div className="absolute inset-0 bg-gradient-to-br from-indigo-600/5 to-purple-600/5" />
-      
-      {/* Scene Sources */}
-      {currentScene.sources
-        .sort((a, b) => a.zIndex - b.zIndex)
-        .map(source => {
-          if ((source.type === 'video' || source.type === 'window' || source.type === 'screen') && 'stream' in source) {
-            const videoSource = source as VideoSource;
-            return (
-              <video
-                key={source.id}
-                ref={el => {
-                  if (el) videoRefs.current[source.id] = el;
-                }}
-                className="absolute inset-0 w-full h-full object-contain"
-                style={{
-                  opacity: source.visible ? source.opacity : 0,
-                  zIndex: source.zIndex,
-                  transform: `translate(${videoSource.settings.x}px, ${videoSource.settings.y}px)`,
-                  width: `${videoSource.settings.width}px`,
-                  height: `${videoSource.settings.height}px`,
-                  display: source.visible ? 'block' : 'none'
-                }}
-                autoPlay
-                playsInline
-                muted
-              />
-            );
-          }
-          return null;
-        })}
+      {/* Video Sources */}
+      {sortedSources.map(source => {
+        if ((source.type === 'window' || source.type === 'screen') && source.stream) {
+          const uniqueKey = `scene-${currentScene?.id}-source-${source.id}-${source.type}`;
+          
+          // Calculate visibility state
+          const isVisible = source.visible && source.enabled;
+          const displayOpacity = isVisible ? source.opacity : 0;
+          
+          return (
+            <video
+              key={uniqueKey}
+              ref={el => {
+                if (el) {
+                  videoRefs.current[source.id] = el;
+                  logger.info('ui', 'Video element created:', {
+                    sourceId: source.id,
+                    sourceName: source.name,
+                    sceneId: currentScene?.id,
+                    uniqueKey
+                  });
+                }
+              }}
+              className={`absolute inset-0 object-contain transition-opacity duration-200
+                         ${isVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}
+              style={{
+                opacity: displayOpacity,
+                visibility: isVisible ? 'visible' : 'hidden',
+                display: isVisible ? 'block' : 'none',
+                zIndex: source.zIndex,
+                transform: `translate(${source.settings.x}px, ${source.settings.y}px)`,
+                width: `${source.settings.width}px`,
+                height: `${source.settings.height}px`,
+                backgroundColor: 'transparent',
+                willChange: 'transform, opacity'
+              }}
+              autoPlay
+              playsInline
+              muted
+              data-visible={isVisible}
+              data-source-id={source.id}
+              data-source-type={source.type}
+            />
+          );
+        }
+        return null;
+      })}
 
-      {/* Debug Overlay */}
-      <div className="absolute top-4 left-4 bg-[#12122A]/90 text-indigo-300 px-3 py-1.5 rounded-lg text-sm flex flex-col gap-2">
+      {/* Scene Info */}
+      <div className="absolute top-4 left-4 bg-[#12122A]/90 text-indigo-300 px-3 py-1.5 rounded-lg text-sm">
         <div className="flex items-center gap-2">
-          <span>{currentScene.name}</span>
+          <span>{currentScene?.name}</span>
           {isLive && (
-            <div className="bg-red-500 text-white px-2 py-0.5 rounded flex items-center gap-1 text-xs">
-              <div className="w-2 h-2 bg-white rounded-full animate-pulse" />
+            <div className="bg-red-500 text-white px-2 py-0.5 rounded text-xs">
               LIVE
             </div>
           )}
         </div>
         <div className="text-xs opacity-50">
-          Active Sources: {currentScene.sources.filter(s => s.visible).length}
-        </div>
-      </div>
-
-      {/* Source List */}
-      <div className="absolute bottom-4 right-4 bg-[#12122A]/90 text-indigo-300 px-3 py-1.5 rounded-lg text-xs">
-        <div className="flex flex-col gap-1">
-          {currentScene.sources.map(source => (
-            <div key={source.id} className="flex items-center gap-2">
-              <div className={`w-2 h-2 rounded-full ${
-                source.visible && source.enabled ? 'bg-green-400' : 'bg-red-400'
-              }`} />
-              <span>{source.name}</span>
-              <span className="opacity-50">({source.type})</span>
-            </div>
-          ))}
+          Sources: {currentScene?.sources.length || 0} (Active: {activeSourcesCount})
         </div>
       </div>
     </div>
